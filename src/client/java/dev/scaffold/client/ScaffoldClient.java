@@ -43,9 +43,10 @@ public class ScaffoldClient implements ClientModInitializer {
 		Modules.MANAGER.register(new SilentRotationModule());
 
 		ClientTickEvents.START_CLIENT_TICK.register(mc -> {
+			// The held rotation has to be in place before the modules send any packets.
+			Rotations.beginTick(mc);
 			handleKeys(mc);
 			Modules.MANAGER.onTick(mc);
-			Rotations.beginTick(mc);
 		});
 
 		ClientTickEvents.END_CLIENT_TICK.register(Rotations::endTick);

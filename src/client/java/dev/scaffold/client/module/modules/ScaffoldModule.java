@@ -11,19 +11,26 @@ import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
 import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.shapes.VoxelShape;
 
 public class ScaffoldModule extends Module {
 	public enum Mode {
 		CLOSET,
 		BLATANT
 	}
+
+	private static final double REACH = 4.5D;
 
 	public final EnumSetting<Mode> mode = add(new EnumSetting<>("Mode", Mode.CLOSET));
 	public final BoolSetting bypass = add(new BoolSetting("Bypass", true));
@@ -67,12 +74,17 @@ public class ScaffoldModule extends Module {
 			return;
 		}
 
+		// The client may have predicted a block the server refused; it is gone again by now.
+		if (!replaceable(level, target)) {
+			return;
+		}
+
 		if (placeDelay > 0) {
 			placeDelay--;
 			return;
 		}
 
-		int base = mode.get() == Mode.CLOSET ? 2 : 0;
+		int base = mode.get() == Mode.CLOSET ? 3 : 0;
 		placeDelay = bypass.get() ? base + 1 + random.nextInt(2) : base;
 
 		if (!(player.getInventory().getSelectedItem().getItem() instanceof BlockItem)) {
@@ -85,38 +97,65 @@ public class ScaffoldModule extends Module {
 	}
 
 	private void place(Minecraft mc, LocalPlayer player, ClientLevel level, BlockPos target) {
+		ItemStack stack = player.getInventory().getSelectedItem();
+
+		if (!(stack.getItem() instanceof BlockItem blockItem)) {
+			return;
+		}
+
+		// Vanilla refuses to place a block that would intersect the player. The client and the
+		// server disagree about the hitbox by just enough pixels that a predicted placement is
+		// reverted a moment later: that is the block that "places and then disappears".
+		if (intersectsPlayer(player, level, target, blockItem)) {
+			return;
+		}
+
 		Vec3 eye = player.getEyePosition();
+		Direction bestFace = null;
+		BlockPos bestNeighbour = null;
+		Vec3 bestHit = null;
+		double bestDistance = Double.MAX_VALUE;
 
 		for (Direction direction : Direction.values()) {
 			BlockPos neighbour = target.relative(direction);
-			BlockState state = level.getBlockState(neighbour);
+			BlockState neighbourState = level.getBlockState(neighbour);
 
-			if (state.isAir() || state.canBeReplaced()) {
+			if (neighbourState.isAir() || neighbourState.canBeReplaced()) {
 				continue;
 			}
 
 			Direction face = direction.getOpposite();
-			Vec3 hit = Vec3.atCenterOf(target).add(
-					face.getStepX() * 0.5D,
-					face.getStepY() * 0.5D,
-					face.getStepZ() * 0.5D
-			);
+			Vec3 hit = faceCenter(neighbour, face);
 
-			if (eye.distanceTo(hit) > 4.5D) {
+			if (eye.distanceTo(hit) > REACH) {
 				continue;
 			}
 
-			if (mode.get() == Mode.BLATANT) {
-				aim(player, eye, hit);
+			if (!canSee(level, player, eye, hit, neighbour)) {
+				continue;
 			}
 
-			mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, new BlockHitResult(hit, face, neighbour, false));
-			player.swing(InteractionHand.MAIN_HAND);
+			double distance = eye.distanceToSqr(hit);
+
+			if (distance < bestDistance) {
+				bestDistance = distance;
+				bestFace = face;
+				bestNeighbour = neighbour;
+				bestHit = hit;
+			}
+		}
+
+		if (bestFace == null) {
 			return;
 		}
+
+		aim(player, bestNeighbour, bestHit);
+		mc.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, new BlockHitResult(bestHit, bestFace, bestNeighbour, false));
+		player.swing(InteractionHand.MAIN_HAND);
 	}
 
-	private void aim(LocalPlayer player, Vec3 eye, Vec3 hit) {
+	private void aim(LocalPlayer player, BlockPos neighbour, Vec3 hit) {
+		Vec3 eye = player.getEyePosition();
 		double dx = hit.x - eye.x;
 		double dy = hit.y - eye.y;
 		double dz = hit.z - eye.z;
@@ -139,6 +178,52 @@ public class ScaffoldModule extends Module {
 		}
 
 		Rotations.request(yaw, pitch, rotations.hold.get().ticks());
+		Rotations.applyNow(player, yaw, pitch);
+
+		// The server has to know about the angle before it processes the interaction,
+		// otherwise the placement arrives from a direction it never saw us look at.
+		if (player.connection != null) {
+			player.connection.send(new ServerboundMovePlayerPacket.Rot(
+					player.getYRot(),
+					player.getXRot(),
+					player.onGround(),
+					player.horizontalCollision
+			));
+		}
+	}
+
+	private static Vec3 faceCenter(BlockPos pos, Direction face) {
+		// A point that actually lies on the clicked face, nudged into the clicked block so the
+		// visibility ray cannot slip past it.
+		return Vec3.atCenterOf(pos).add(
+				face.getStepX() * 0.5D - face.getStepX() * 1.0E-4D,
+				face.getStepY() * 0.5D - face.getStepY() * 1.0E-4D,
+				face.getStepZ() * 0.5D - face.getStepZ() * 1.0E-4D
+		);
+	}
+
+	private static boolean canSee(ClientLevel level, LocalPlayer player, Vec3 eye, Vec3 hit, BlockPos neighbour) {
+		BlockHitResult trace = level.clip(new ClipContext(
+				eye,
+				hit,
+				ClipContext.Block.COLLIDER,
+				ClipContext.Fluid.NONE,
+				player
+		));
+
+		return trace.getType() == HitResult.Type.BLOCK && trace.getBlockPos().equals(neighbour);
+	}
+
+	private static boolean intersectsPlayer(LocalPlayer player, ClientLevel level, BlockPos pos, BlockItem item) {
+		BlockState state = item.getBlock().defaultBlockState();
+		VoxelShape shape = state.getCollisionShape(level, pos);
+
+		if (shape.isEmpty()) {
+			return false;
+		}
+
+		AABB box = shape.bounds().move(pos.getX(), pos.getY(), pos.getZ());
+		return player.getBoundingBox().inflate(0.01D).intersects(box);
 	}
 
 	private BlockPos findTarget(LocalPlayer player, ClientLevel level, Direction moveDir) {

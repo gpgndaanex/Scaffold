@@ -5,8 +5,8 @@ import net.minecraft.client.player.LocalPlayer;
 
 /**
  * Silent rotations: the player is turned only while the client tick runs, so outgoing
- * movement packets carry the placement angle. The rotation is restored before the frame is
- * rendered, which keeps the camera where the user is actually looking.
+ * interaction and movement packets carry the placement angle. The rotation is restored
+ * before the frame is rendered, which keeps the camera where the user is actually looking.
  */
 public final class Rotations {
 	private static float yaw;
@@ -31,6 +31,7 @@ public final class Rotations {
 		return ticksLeft > 0;
 	}
 
+	/** Applied at the start of the tick so the whole tick runs with the placement angle. */
 	public static void beginTick(Minecraft mc) {
 		applied = false;
 		LocalPlayer player = mc.player;
@@ -40,14 +41,32 @@ public final class Rotations {
 			return;
 		}
 
-		savedYaw = player.getYRot();
-		savedPitch = player.getXRot();
-		savedYawO = player.yRotO;
-		savedPitchO = player.xRotO;
+		save(player);
 		player.setYRot(yaw);
 		player.setXRot(pitch);
 		applied = true;
 		ticksLeft--;
+	}
+
+	/**
+	 * Turns the player immediately, in the middle of the tick. Used right before an
+	 * interaction packet so the server never sees a placement that does not match the
+	 * rotation it has on record (that mismatch is what gets placements cancelled).
+	 */
+	public static void applyNow(LocalPlayer player, float newYaw, float newPitch) {
+		if (!applied) {
+			save(player);
+			applied = true;
+		}
+
+		yaw = newYaw;
+		pitch = newPitch;
+		player.setYRot(newYaw);
+		player.setXRot(newPitch);
+
+		if (ticksLeft <= 0) {
+			ticksLeft = 1;
+		}
 	}
 
 	public static void endTick(Minecraft mc) {
@@ -69,5 +88,12 @@ public final class Rotations {
 
 	public static void clear() {
 		ticksLeft = 0;
+	}
+
+	private static void save(LocalPlayer player) {
+		savedYaw = player.getYRot();
+		savedPitch = player.getXRot();
+		savedYawO = player.yRotO;
+		savedPitchO = player.xRotO;
 	}
 }
