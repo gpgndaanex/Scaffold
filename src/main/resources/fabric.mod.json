@@ -1,0 +1,37 @@
+{
+	"schemaVersion": 1,
+	"id": "scaffold",
+	"version": "${version}",
+	"name": "Scaffold",
+	"description": "A Fabric mod development scaffold for Minecraft 1.21.11.",
+	"authors": [
+		"gpg"
+	],
+	"contact": {
+		"sources": "https://github.com/gpgndaanex/Scaffold"
+	},
+	"license": "MIT",
+	"icon": "assets/scaffold/icon.png",
+	"environment": "*",
+	"entrypoints": {
+		"main": [
+			"dev.scaffold.ScaffoldMod"
+		],
+		"client": [
+			"dev.scaffold.client.ScaffoldClient"
+		]
+	},
+	"mixins": [
+		"scaffold.mixins.json",
+		{
+			"config": "scaffold.client.mixins.json",
+			"environment": "client"
+		}
+	],
+	"depends": {
+		"fabricloader": ">=0.20.1",
+		"minecraft": "~1.21.11",
+		"java": ">=21",
+		"fabric-api": "*"
+	}
+}
